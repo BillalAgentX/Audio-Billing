@@ -1,5 +1,9 @@
 package com.bextorstudio.audiobilling.ui.billing.bill
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -23,12 +27,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicNone
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -42,6 +50,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,14 +58,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bextorstudio.audiobilling.data.billing.BillItem
 import com.bextorstudio.audiobilling.data.billing.Product
+import com.bextorstudio.audiobilling.speech.SpeechRecognizerManager
 import com.bextorstudio.audiobilling.ui.billing.BillingViewModel
 import com.bextorstudio.audiobilling.ui.billing.formatMoney
 import com.bextorstudio.audiobilling.ui.billing.formatQuantity
@@ -68,6 +80,43 @@ fun BillScreen(
     onManageProducts: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+
+    val speechManager = remember(context) { SpeechRecognizerManager(context) }
+    val isListening by speechManager.isListening.collectAsStateWithLifecycle()
+    val recognizedText by speechManager.recognizedText.collectAsStateWithLifecycle()
+    val speechError by speechManager.errorMessage.collectAsStateWithLifecycle()
+
+    DisposableEffect(speechManager) {
+        onDispose {
+            speechManager.destroy()
+        }
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        if (isGranted) {
+            speechManager.startListening()
+        }
+    }
+
+    fun toggleListening() {
+        if (isListening) {
+            speechManager.stopListening()
+        } else {
+            val hasPermission = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+
+            if (hasPermission) {
+                speechManager.startListening()
+            } else {
+                permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(
@@ -89,6 +138,13 @@ fun BillScreen(
                 }
             },
             colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+        )
+
+        SpeechControlBanner(
+            isListening = isListening,
+            recognizedText = recognizedText,
+            speechError = speechError,
+            onToggleListening = { toggleListening() }
         )
 
         if (state.products.isEmpty()) {
@@ -120,6 +176,83 @@ fun BillScreen(
         }
 
         TotalBar(itemCount = state.itemCount, grandTotal = state.grandTotal)
+    }
+}
+
+@Composable
+private fun SpeechControlBanner(
+    isListening: Boolean,
+    recognizedText: String,
+    speechError: String?,
+    onToggleListening: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isListening) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.secondaryContainer
+        ),
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = if (isListening) Icons.Filled.Mic else Icons.Filled.MicNone,
+                contentDescription = null,
+                tint = if (isListening) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSecondaryContainer
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (isListening) "Listening..." else "GenAI Speech Recognizer",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isListening) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSecondaryContainer
+                )
+                if (recognizedText.isNotEmpty()) {
+                    Text(
+                        text = "Text: \"$recognizedText\"",
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                        color = if (isListening) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                } else if (speechError != null) {
+                    Text(
+                        text = "Error: $speechError",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                } else {
+                    Text(
+                        text = "Tap Start Listening to speak. Text is logged to console.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isListening) MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            Button(
+                onClick = onToggleListening,
+                colors = if (isListening) {
+                    ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                } else {
+                    ButtonDefaults.buttonColors()
+                }
+            ) {
+                Icon(
+                    imageVector = if (isListening) Icons.Filled.Stop else Icons.Filled.Mic,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(if (isListening) "Stop" else "Start")
+            }
+        }
     }
 }
 
